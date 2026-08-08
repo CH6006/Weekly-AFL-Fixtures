@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AFL Fixture Screen</title>
+
+<style>
+body{
+margin:0;
+font-family:Arial;
+background:#0a0a0a;
+color:white;
+width:1920px;
+height:1080px;
+overflow:hidden;
+display:flex;
+flex-direction:column;
+padding:10px 20px;
+box-sizing:border-box;
+}
+
+.header{
+background:linear-gradient(90deg,#002f6c,#004aad);
+text-align:center;
+font-size:56px;
+font-weight:bold;
+padding:14px;
+letter-spacing:3px;
+}
+
+.fixture{
+height:calc(1080px - 150px);
+display:grid;
+grid-template-rows:repeat(9,1fr);
+row-gap:10px;
+padding:10px 0;
+}
+
+.matchRow{
+display:grid;
+grid-template-columns:100px 1fr 80px 1fr 100px 220px 260px;
+align-items:center;
+font-size:34px;
+font-weight:bold;
+padding:8px 40px;
+border-radius:10px;
+background:rgba(255,255,255,.05);
+}
+
+.matchRow img{ height:60px; }
+
+.tonight{
+background:white;
+color:black;
+border-left:10px solid red;
+animation:flashTonight 1.5s infinite;
+}
+
+@keyframes flashTonight{
+0%{opacity:1;}
+50%{opacity:.6;}
+100%{opacity:1;}
+}
+
+.liveStrip{
+    position:absolute;
+    top:14px;
+    left:50%;
+    transform:translate(-50%, -50%);
+    z-index:10;
+    background:#00c853;
+    color:#000;
+    font-weight:900;
+    letter-spacing:1px;
+    font-size:20px;
+    padding:5px 14px;
+    border-radius:20px;
+    animation:fadeSlideIn 0.6s ease;
+}
+
+.liveBanner{
+    position:relative;
+    display:grid;
+    grid-template-columns: 1fr 100px 100px 100px 100px 100px 1fr;
+    grid-template-rows: auto auto auto;
+    background:#e6e6e6;
+    border-radius:10px;
+    padding:35px 30px 0 30px;
+    color:#111;
+    align-items:center;
+    border-left:10px solid #00c853;
+    border-top:5px solid #00c853;
+    overflow:visible;
+}
+
+.teamLeft,.teamRight{font-size:55px;font-weight:bold;}
+.teamLeft{grid-column:1;text-align:right;padding-right:10px;}
+.teamRight{grid-column:7;text-align:left;padding-left:10px;}
+
+.teamLogo{height:55px;justify-self:center;}
+.teamLogo.left{grid-column:2;}
+.teamLogo.right{grid-column:6;}
+
+.score{font-size:54px;font-weight:900;text-align:center;}
+.score.left{grid-column:3;}
+.score.right{grid-column:5;}
+
+.aflLogo{grid-column:4;height:42px;justify-self:center;}
+
+.liveLeader,.liveVenue{
+grid-column:1/-1;
+text-align:center;
+}
+
+.liveLeader{font-size:30px;margin-top: 5px;font-weight:bold;}
+.liveVenue{font-size:20px;opacity:.7;margin-bottom:6px;}
+
+.liveTonight{
+display:inline-block;
+background:#e10600;
+color:white;
+font-size:18px;
+font-weight:bold;
+padding:4px 12px;
+border-radius:14px;
+margin-left:10px;
+animation:pulseTonight 1.4s infinite;
+}
+
+@keyframes pulseTonight{
+0%{opacity:1;}
+50%{opacity:.65;}
+100%{opacity:1;}
+}
+
+@keyframes fadeSlideIn{
+0%{
+    opacity:0;
+    transform:translate(-50%, -60%) scale(0.95);
+}
+100%{
+    opacity:1;
+    transform:translate(-50%, -50%) scale(1);
+}
+}
+</style>
+</head>
+
+<body>
+
+<div id="header" class="header">LOADING ROUND…</div>
+<div id="fixtureList" class="fixture"></div>
+
+<script>
+const IMAGE_BASE_URL = "https://squiggle.com.au";
+const AFL_LOGO = "https://upload.wikimedia.org/wikipedia/en/thumb/e/e4/Australian_Football_League.svg/330px-Australian_Football_League.svg.png";
+
+// All Squiggle requests now go through our own Netlify function (see
+// netlify/functions/squiggle.js) instead of a public CORS proxy. This is
+// same-origin (no CORS issues), lets the server set the User-Agent Squiggle
+// requires, and lets us cache/throttle upstream requests responsibly.
+const FUNCTION_BASE = "/.netlify/functions/squiggle";
+
+let teamLogos = {};
+let teamsLoaded = false;
+
+let currentRound = null;      // AFL round number currently being displayed
+let lastFullFetchAt = 0;      // last time we pulled the whole season
+const FULL_REFRESH_MS = 10 * 60 * 1000; // safety-net re-sync, in case anything drifts
+
+let hasLoadedOnce = false;
+let lastSignature = "";
+let liveGames = {};
+
+async function squiggleQuery(params) {
+    const qs = new URLSearchParams(params).toString();
+    try {
+        const res = await fetch(`${FUNCTION_BASE}?${qs}`);
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        return await res.json();
+    } catch (err) {
+        console.error("Squiggle fetch failed:", qs, err);
+        return null;
+    }
+}
+
+async function loadTeams() {
+    const data = await squiggleQuery({ q: "teams" });
+    if (data && data.teams) {
+        data.teams.forEach(t => {
+            teamLogos[t.name] = IMAGE_BASE_URL + t.logo;
+        });
+        teamsLoaded = true;
+    }
+}
+
+function getLogo(team) { return teamLogos[team] || ""; }
+
+// Squiggle gives us `unixtime` (an unambiguous epoch timestamp) on every
+// game. Using that instead of hand-parsing the `date` string + a hardcoded
+// "+10:00" offset means this keeps working correctly through DST changes.
+function toDate(unixtimeSeconds) {
+    return new Date(unixtimeSeconds * 1000);
+}
+
+function formatTime(unixtimeSeconds) {
+    return toDate(unixtimeSeconds).toLocaleString("en-AU", {
+        weekday: "short", hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Australia/Perth"
+    });
+}
+
+// Squiggle's live "quarter + clock" info comes back as a single field
+// called `timestr` (e.g. "Q3 17:49"). The previous version looked for
+// `game.qtr` / `game.clock`, which don't exist, so the live badge was
+// always blank.
+function getLiveText(game) {
+    return game.timestr || "";
+}
+
+function getPerthDateParts(date = new Date()) {
+    const parts = new Intl.DateTimeFormat("en-AU", {
+        timeZone: "Australia/Perth", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(date);
+    const obj = {};
+    parts.forEach(p => obj[p.type] = p.value);
+    return `${obj.year}-${obj.month}-${obj.day}`;
+}
+
+function getPerthHour(date) {
+    const parts = new Intl.DateTimeFormat("en-AU", {
+        timeZone: "Australia/Perth", hour: "numeric", hour12: false
+    }).formatToParts(date);
+    const hourPart = parts.find(p => p.type === "hour");
+    return hourPart ? parseInt(hourPart.value, 10) : date.getHours();
+}
+
+function getLiveLabel(gameDate) {
+    const diffHours = (gameDate.getTime() - Date.now()) / (1000 * 60 * 60);
+    if (diffHours <= 0) return "";
+    if (diffHours <= 2) return "LIVE SOON";
+    if (getPerthHour(gameDate) >= 17) return "LIVE TONIGHT";
+    return "LIVE TODAY";
+}
+
+function updateLeader(gameId, h, a) {
+    const g = liveGames[gameId];
+    if (!g) return;
+    const lead = Math.abs(h - a);
+    let text = "Scores level";
+    if (h > a) text = `${g.hteam} lead by ${lead}`;
+    if (a > h) text = `${g.ateam} lead by ${lead}`;
+    g.leader.innerText = text;
+}
+
+function getCurrentRound(games) {
+    const nowSec = Date.now() / 1000;
+    const rounds = {};
+    games.forEach(g => {
+        if (!rounds[g.round]) rounds[g.round] = [];
+        rounds[g.round].push(g);
+    });
+
+    const sortedRounds = Object.keys(rounds).map(Number).sort((a, b) => a - b);
+
+    for (const r of sortedRounds) {
+        if (rounds[r].some(g => g.unixtime >= nowSec || (g.complete > 0 && g.complete < 100))) {
+            return r;
+        }
+    }
+    return sortedRounds.length ? Math.max(...sortedRounds) : null;
+}
+
+function render(games, roundName) {
+    const container = document.getElementById("fixtureList");
+    const header = document.getElementById("header");
+    header.innerText = `AFL ${roundName.toUpperCase()} FIXTURE`;
+
+    container.innerHTML = "";
+    const today = getPerthDateParts();
+
+    games.forEach(game => {
+        const row = document.createElement("div");
+        const isLive = game.complete > 0 && game.complete < 100;
+        const gameDate = toDate(game.unixtime);
+        const isToday = getPerthDateParts(gameDate) === today;
+
+        if (isLive) {
+            row.className = "liveBanner";
+            row.innerHTML = `
+                <div class="liveStrip">LIVE • ${getLiveText(game).toUpperCase()}</div>
+                <div class="teamLeft">${game.hteam}</div>
+                <img class="teamLogo left" src="${getLogo(game.hteam)}">
+                <div class="score left">${game.hscore || 0}</div>
+                <img class="aflLogo" src="${AFL_LOGO}">
+                <div class="score right">${game.ascore || 0}</div>
+                <img class="teamLogo right" src="${getLogo(game.ateam)}">
+                <div class="teamRight">${game.ateam}</div>
+                <div class="liveLeader" id="leader-${game.id}"></div>
+                <div class="liveVenue">${game.venue}</div>`;
+        } else {
+            row.className = "matchRow";
+            if (isToday) row.classList.add("tonight");
+            row.innerHTML = `
+                <img src="${getLogo(game.hteam)}">
+                <div>${game.hteam}</div>
+                <div style="text-align:center;">v</div>
+                <div>${game.ateam}</div>
+                <img src="${getLogo(game.ateam)}">
+                <div style="text-align:right;">
+                    ${formatTime(game.unixtime)}
+                    ${isToday ? `<span class="liveTonight">${getLiveLabel(gameDate)}</span>` : ""}
+                </div>
+                <div style="text-align:right;opacity:.8;">${game.venue}</div>`;
+        }
+        container.appendChild(row);
+
+        if (isLive) {
+            liveGames[game.id] = {
+                leader: document.getElementById(`leader-${game.id}`),
+                hteam: game.hteam, ateam: game.ateam
+            };
+            updateLeader(game.id, game.hscore, game.ascore);
+        }
+    });
+}
+
+async function loadAll() {
+    if (!teamsLoaded) {
+        await loadTeams(); // retried each cycle until it succeeds
+    }
+
+    const currentYear = new Date().getFullYear();
+    // Only pull the whole season when we need to work out which round is
+    // "current" (first load, or after a round finishes). Otherwise just ask
+    // for that one round — smaller, faster, and much lighter on the API.
+    const needFullFetch = currentRound === null || (Date.now() - lastFullFetchAt > FULL_REFRESH_MS);
+
+    const data = needFullFetch
+        ? await squiggleQuery({ q: "games", year: currentYear })
+        : await squiggleQuery({ q: "games", year: currentYear, round: currentRound });
+
+    let isLiveNow = false;
+
+    if (data && data.games) {
+        if (needFullFetch) {
+            lastFullFetchAt = Date.now();
+            currentRound = getCurrentRound(data.games);
+        }
+
+        if (currentRound !== null) {
+            const roundGames = data.games.filter(g => g.round === currentRound && g.hteam && g.ateam);
+
+            // If a round-scoped poll comes back empty that's more likely a
+            // transient hiccup than an actual empty round — skip the update
+            // rather than blanking a screen that already has good data on it.
+            if (roundGames.length > 0 || !hasLoadedOnce) {
+                const displayGames = roundGames
+                    .filter(g => g.complete < 100)
+                    .sort((a, b) => a.unixtime - b.unixtime);
+
+                const roundName = roundGames[0]?.roundname || `Round ${currentRound}`;
+                isLiveNow = roundGames.some(g => g.complete > 0 && g.complete < 100);
+
+                const signature = JSON.stringify([
+                    teamsLoaded,
+                    displayGames.map(g => [g.id, g.complete, g.hscore, g.ascore, g.timestr])
+                ]);
+
+                if (signature !== lastSignature) {
+                    render(displayGames, roundName);
+                    lastSignature = signature;
+                }
+                hasLoadedOnce = true;
+
+                if (roundGames.length > 0 && roundGames.every(g => g.complete === 100)) {
+                    currentRound = null; // triggers a full re-sync next cycle to pick up the next round
+                }
+            }
+        }
+    } else if (!hasLoadedOnce) {
+        document.getElementById("header").innerText = "CONNECTING TO AFL DATA…";
+    }
+    // On failure after the first successful load, we deliberately do
+    // nothing here — the last good fixture stays on screen instead of the
+    // display flashing back to a loading state every time one poll fails.
+
+    setTimeout(loadAll, isLiveNow ? 20000 : 60000);
+}
+
+loadAll();
+</script>
+
+</body>
+</html>
